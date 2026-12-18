@@ -102,6 +102,7 @@ With `lang=es` the vector is the same (the KV key stays the query), the rows get
 - `src/lib/request-log.ts` — request log fields: IP hash, user-agent family, MCP client and tool
 - `src/lib/errors.ts` — RFC 9457 problem+json error responses
 - `src/lib/paragraph-lookup.ts` — Shared paragraph ref resolution + batch lookup
+- `src/lib/sections-cache.ts` — `/papers/{id}/sections` reads all sections from the memory of the isolate for 1 hour. One caller sends 196 of these requests at once; with one connection each, some got "Network connection lost" (52 errors in 7 bursts, 2026-12-07 to 12-17). Only loaded values are kept, never a promise shared between requests
 - `src/routes/` — API route handlers
   - `papers.ts`, `paragraphs.ts`, `search.ts`, `entities.ts`, `audio.ts`, `toc.ts` — Public content routes
   - `me.ts` — Authenticated user data (bookmarks, notes, reading progress, preferences)
