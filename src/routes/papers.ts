@@ -12,6 +12,12 @@ import {
 import { chooseEdition, editionInfo, editionRows } from "../lib/editions.ts";
 import { problemJson } from "../lib/errors.ts";
 import {
+	createMemo,
+	groupSections,
+	type SectionTables,
+	SECTIONS_TTL_MS,
+} from "../lib/sections-cache.ts";
+import {
 	applyParagraphTranslations,
 	applyTitleTranslations,
 	loadTitleMap,
@@ -81,7 +87,11 @@ papersRoute.openapi(listPapersRoute, async (c) => {
 			.select({ id: paragraphs.id, paperId: paragraphs.paperId })
 			.from(paragraphs);
 
-		const enriched = await localizeIncluded(db, await enrichWithEntities(db, allParagraphs), lang ?? "eng");
+		const enriched = await localizeIncluded(
+			db,
+			await enrichWithEntities(db, allParagraphs),
+			lang ?? "eng",
+		);
 
 		const byPaper = new Map<string, (typeof enriched)[number][]>();
 		for (const p of enriched) {
@@ -120,7 +130,8 @@ const getPaperRoute = createRoute({
 			content: { "application/json": { schema: PaperDetailResponse } },
 		},
 		400: {
-			description: "Unknown edition, or an edition other than the default with a language other than English",
+			description:
+				"Unknown edition, or an edition other than the default with a language other than English",
 			content: { "application/json": { schema: ErrorResponse } },
 		},
 		404: {
@@ -202,7 +213,11 @@ papersRoute.openapi(getPaperRoute, async (c) => {
 		// Enrich paragraphs with entities so we can aggregate paper-level topEntities.
 		// If the caller asked only for topEntities (not entities), we keep the
 		// paragraphs free of the entity mentions array to reduce payload size.
-		const enriched = await localizeIncluded(db, await enrichWithEntities(db, paperParagraphs), lang ?? "eng");
+		const enriched = await localizeIncluded(
+			db,
+			await enrichWithEntities(db, paperParagraphs),
+			lang ?? "eng",
+		);
 		const topEntities = aggregateTopEntities(enriched);
 
 		const responseParagraphs = needEntities ? enriched : paperParagraphs;
@@ -232,6 +247,11 @@ papersRoute.openapi(getPaperRoute, async (c) => {
 });
 
 // GET /papers/:id/sections — sections within a paper
+// The sections and their titles come from memory for an hour, so a burst of requests does
+// not open one database connection for each paper.
+const sectionTables = createMemo<SectionTables>(SECTIONS_TTL_MS);
+const sectionTitles = createMemo<Map<string, string>>(SECTIONS_TTL_MS);
+
 const getPaperSectionsRoute = createRoute({
 	operationId: "getPaperSections",
 	method: "get",
@@ -264,18 +284,24 @@ papersRoute.openapi(getPaperSectionsRoute, async (c) => {
 	const { id } = c.req.valid("param");
 	const { lang } = c.req.valid("query");
 
-	const paper = await db.select({ id: papers.id }).from(papers).where(eq(papers.id, id)).limit(1);
+	const tables = await sectionTables.get("all", async () => {
+		const paperRows = await db.select({ id: papers.id }).from(papers);
+		const rows = await db.select().from(sections).orderBy(sections.sortId);
+		return groupSections(
+			paperRows.map((p) => p.id),
+			rows,
+		);
+	});
 
-	if (paper.length === 0) {
+	if (!tables.paperIds.has(id)) {
 		return problemJson(c, 404, `Paper ${id} not found`);
 	}
 
-	const sectionRows = await db
-		.select()
-		.from(sections)
-		.where(eq(sections.paperId, id))
-		.orderBy(sections.sortId);
-	const titles = await loadTitleMap(db, lang, ["section"]);
+	const sectionRows = tables.byPaper.get(id) ?? [];
+	const titles =
+		lang && lang !== "eng"
+			? await sectionTitles.get(lang, () => loadTitleMap(db, lang, ["section"]))
+			: new Map<string, string>();
 	const paperSections = sectionRows.map((s) => ({
 		...s,
 		title: titles.get(`section:${s.id}`) ?? s.title,
